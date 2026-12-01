@@ -72,7 +72,7 @@ export function DiscoverContent({ state, context }: DiscoverProps) {
           userPlaylists={userPlaylists}
           playlists={playlists}
           modals={modals}
-          toast={toast}
+          app={context.app}
         />
       </>
     ),
@@ -82,7 +82,7 @@ export function DiscoverContent({ state, context }: DiscoverProps) {
         userPlaylists={userPlaylists}
         playlists={playlists}
         modals={modals}
-        toast={toast}
+        app={context.app}
       />
     ),
 

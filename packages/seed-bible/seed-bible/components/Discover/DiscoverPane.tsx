@@ -68,6 +68,7 @@ export function DiscoverPane(props: DiscoverPaneProps) {
   if (view === "create_annotation" && annotations.editingAnnotation.value) {
     return (
       <CreateAnnotationForm
+        key={annotations.editingAnnotation.value.id}
         annotations={annotations}
         tabs={tabs}
         toast={props.toast}
@@ -111,12 +112,12 @@ export function PlaylistSection({
   userPlaylists,
   playlists,
   modals,
-  toast,
+  app,
 }: {
   userPlaylists: Playlist[];
   playlists: PlaylistManager;
   modals: ModalManager;
-  toast: SeedBibleState["app"]["toast"];
+  app: SeedBibleState["app"];
 }) {
   const { t } = useI18n();
   return (
@@ -135,7 +136,7 @@ export function PlaylistSection({
               playlist={playlist}
               playlists={playlists}
               modals={modals}
-              toast={toast}
+              app={app}
             />
           ))}
         </ul>
