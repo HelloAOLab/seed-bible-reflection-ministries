@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import { useComputed, useSignal } from "@preact/signals";
 import type { SeedBibleState } from "../../managers/SeedBibleStateManager";
 import type { Annotation } from "../../managers/AnnotationsManager";
@@ -50,8 +50,7 @@ import { openConfirmDeleteModal } from "../ConfirmDeleteModal/ConfirmDeleteModal
 import { Spinner } from "../Spinner/Spinner";
 import { ReadingPlanOptionsMenu } from "../ReadingPlansPane/ReadingPlanOptionsMenu";
 import { useI18n } from "../../i18n";
-import { useScrollEdgeFade } from "../useScrollEdgeFade";
-import { useHorizontalScroll } from "../useHorizontalScroll";
+import { FilterPills } from "../FilterPills/FilterPills";
 import { UserImagesGrid } from "./UserImages";
 import { CustomizationCard } from "../CustomizationEditPane/CustomizationCard";
 import "./YourContentPane.css";
@@ -82,6 +81,8 @@ export interface YourContentScreenProps {
   onOpenReadingPlan: (plan: ReadingPlanMetadata) => void;
   /** Opens a reading plan in the plan editor and leaves this screen. */
   onEditReadingPlan: (plan: ReadingPlanMetadata) => void;
+  /** Opens the plan editor on a new reading plan and leaves this screen. */
+  onCreateReadingPlan: () => void;
   /** Opens a customization in its editor and leaves this screen. */
   onEditCustomization: (customizationId: string) => void;
   /** Creates a new customization, opens it in the editor and leaves this screen. */
@@ -446,6 +447,8 @@ function HighlightRow(props: {
 function SavePill(props: {
   state: SeedBibleState;
   save: Save;
+  /** The folder this card is listed under. */
+  folder: string;
   onOpenPassage: (target: TodayPassageTarget) => void;
 }) {
   const { state, save } = props;
@@ -457,31 +460,20 @@ function SavePill(props: {
   // The whole range, so two saves that start on the same verse don't look
   // like duplicates.
   const name = `${book} ${save.chapterNumber}${formatSaveVerse(save.verse)}`;
-  // "My Saves, Sermon prep, and Advent", joined the way the language does.
-  const folders = new Intl.ListFormat(language, { type: "conjunction" }).format(
-    save.categories
-  );
 
-  // The edit modal is where a save is taken out of just some of its folders,
-  // so Delete here removes it from all of them, after asking. Naming the
-  // folders matters most for a save that's in several.
+  // As in the sidebar, a save in several folders is only taken out of this
+  // one, and stays in the rest. Only a save in just this folder is deleted,
+  // which can't be undone, so that asks first.
+  const inOtherFolders = save.categories.length > 1;
   const confirmDelete = () =>
     openConfirmDeleteModal(state.modals, {
       id: `delete-save-confirm-${save.id}`,
       title: { key: "delete-save-confirm-title", defaultValue: "Delete save?" },
       message: (t) =>
-        save.categories.length > 1
-          ? t("delete-save-confirm-message-folders", {
-              reference: name,
-              folders,
-              defaultValue:
-                "Delete save for {{reference}} from {{folders}}? This can't be undone.",
-            })
-          : t("delete-save-confirm-message", {
-              reference: name,
-              defaultValue:
-                "Delete save for {{reference}}? This can't be undone.",
-            }),
+        t("delete-save-confirm-message", {
+          reference: name,
+          defaultValue: "Delete save for {{reference}}? This can't be undone.",
+        }),
       onConfirm: () => state.saves.removeSave(save.id),
       failedMessage: (t) =>
         t("delete-save-failed", { defaultValue: "Couldn't delete the save." }),
@@ -518,30 +510,6 @@ function SavePill(props: {
           <span className="sb-content-save-date">
             {formatDate(save.createdAt, language, "short")}
           </span>
-          {/* Only for a save filed in several folders, which is what it's
-              there to point out; the names are on hover and for screen
-              readers. */}
-          {save.categories.length > 1 ? (
-            <>
-              <MetaSeparator />
-              <span
-                className="sb-content-save-folders"
-                title={folders}
-                aria-label={t("save-folders", {
-                  folders,
-                  defaultValue: "In {{folders}}",
-                })}
-              >
-                <MaterialIcon aria-hidden="true">folder</MaterialIcon>
-                <span
-                  className="sb-content-save-folder-count"
-                  aria-hidden="true"
-                >
-                  {save.categories.length}
-                </span>
-              </span>
-            </>
-          ) : null}
         </span>
       </button>
       <ContextMenuWithButton
@@ -559,15 +527,33 @@ function SavePill(props: {
           </MaterialIcon>
           <span>{t("edit", { defaultValue: "Edit" })}</span>
         </ContextMenuItem>
-        <ContextMenuItem onClick={confirmDelete}>
-          <MaterialIcon
-            className="sb-context-menu-item-icon"
-            aria-hidden="true"
+        {inOtherFolders ? (
+          <ContextMenuItem
+            onClick={() =>
+              void state.saves.removeSaveFromCategory(save.id, props.folder)
+            }
           >
-            delete
-          </MaterialIcon>
-          <span>{t("delete", { defaultValue: "Delete" })}</span>
-        </ContextMenuItem>
+            <MaterialIcon
+              className="sb-context-menu-item-icon"
+              aria-hidden="true"
+            >
+              folder_delete
+            </MaterialIcon>
+            <span>
+              {t("remove-from-folder", { defaultValue: "Remove from folder" })}
+            </span>
+          </ContextMenuItem>
+        ) : (
+          <ContextMenuItem onClick={confirmDelete}>
+            <MaterialIcon
+              className="sb-context-menu-item-icon"
+              aria-hidden="true"
+            >
+              delete
+            </MaterialIcon>
+            <span>{t("delete", { defaultValue: "Delete" })}</span>
+          </ContextMenuItem>
+        )}
       </ContextMenuWithButton>
     </div>
   );
@@ -681,6 +667,7 @@ function ReadingPlanRow(props: {
         fullPlan={plan.status === "draft" ? null : full}
         onEdit={props.onEdit}
         modals={state.modals}
+        app={state.app}
         toast={state.app.toast}
         buttonClassName="sb-discover-item-menu"
       />
@@ -766,11 +753,6 @@ export function YourContentPane(props: YourContentScreenProps) {
   } = state;
   const { t } = useI18n();
   const userId = state.login.userId.value;
-  // The filter chips scroll horizontally with the vertical wheel, and fade at
-  // an edge only while chips are hidden past it.
-  const chipsRef = useRef<HTMLDivElement | null>(null);
-  useHorizontalScroll(chipsRef);
-  useScrollEdgeFade(chipsRef);
 
   // Every open refreshes, so a verse highlighted or annotated in the reader
   // since the last visit shows up. It's quiet when content is already
@@ -880,6 +862,25 @@ export function YourContentPane(props: YourContentScreenProps) {
       )
     )
     .sort(compareSaves);
+  // One group per folder, in the sidebar's folder order. A save filed in
+  // several folders shows in each, as it does in the sidebar. Folders with
+  // nothing to show are left out.
+  const saveFolders = (() => {
+    const names = saves.categories.value.map((category) => category.name);
+    for (const save of visibleSaves) {
+      for (const name of save.categories) {
+        if (!names.includes(name)) {
+          names.push(name);
+        }
+      }
+    }
+    return names
+      .map((name) => ({
+        name,
+        saves: visibleSaves.filter((save) => save.categories.includes(name)),
+      }))
+      .filter((folder) => folder.saves.length > 0);
+  })();
   // Most recently moved first, as in the sidebar and on Today. The chapter
   // text is worked out once here and handed to the card, since each lookup
   // of a translation not yet loaded also starts a request for it.
@@ -1066,6 +1067,18 @@ export function YourContentPane(props: YourContentScreenProps) {
               </MaterialIcon>
               {t("create-playlist-menu-item", { defaultValue: "Playlist" })}
             </ContextMenuItem>
+            {/* Both save to the user's account, so a signed-out user can't
+                keep what they make. */}
+            {userId ? (
+              <ContextMenuItem onClick={props.onCreateReadingPlan}>
+                <MaterialIcon className="sb-context-menu-item-icon">
+                  menu_book
+                </MaterialIcon>
+                {t("create-reading-plan-menu-item", {
+                  defaultValue: "Reading Plan",
+                })}
+              </ContextMenuItem>
+            ) : null}
             {userId ? (
               <ContextMenuItem onClick={props.onCreateCustomization}>
                 <MaterialIcon className="sb-context-menu-item-icon">
@@ -1080,24 +1093,20 @@ export function YourContentPane(props: YourContentScreenProps) {
 
           <span className="sb-content-toolbar-divider" aria-hidden="true" />
 
-          <div className="sb-content-chips" role="tablist" ref={chipsRef}>
-            {CONTENT_FILTERS.map((value) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={filter === value}
-                className={`sb-content-chip${
-                  filter === value ? " sb-content-chip-active" : ""
-                }`}
-                onClick={() => {
-                  yourContent.filter.value = value;
-                }}
-              >
-                {chipLabel(value)}
-              </button>
-            ))}
-          </div>
+          <FilterPills
+            className="sb-content-filters"
+            aria-label={t("your-content-filters", {
+              defaultValue: "Filter your content",
+            })}
+            options={CONTENT_FILTERS.map((value) => ({
+              value,
+              label: chipLabel(value),
+            }))}
+            value={filter}
+            onChange={(value) => {
+              yourContent.filter.value = value;
+            }}
+          />
         </div>
 
         {status === "loading" || stillSearching || bookmarksPending ? (
@@ -1249,18 +1258,41 @@ export function YourContentPane(props: YourContentScreenProps) {
           <section className="sb-content-section">
             <SectionHeader
               title={t("saves", { defaultValue: "Saves" })}
-              onSeeAll={seeAll("saves", visibleSaves)}
+              onSeeAll={
+                filter === "all" &&
+                saveFolders.some(
+                  (folder) => folder.saves.length > PREVIEW_LIMIT
+                )
+                  ? () => {
+                      yourContent.filter.value = "saves";
+                    }
+                  : undefined
+              }
             />
-            <div className="sb-content-saves">
-              {visibleSaves.slice(0, limit(visibleSaves)).map((b) => (
-                <SavePill
-                  key={b.id}
-                  state={state}
-                  save={b}
-                  onOpenPassage={onOpenPassage}
-                />
-              ))}
-            </div>
+            {saveFolders.map((folder) => (
+              <div key={folder.name} className="sb-content-save-folder">
+                <h4 className="sb-content-save-folder-title" dir="auto">
+                  <MaterialIcon aria-hidden="true">folder</MaterialIcon>
+                  <span className="sb-content-save-folder-name">
+                    {folder.name}
+                  </span>
+                  <span className="sb-content-save-folder-size">
+                    {folder.saves.length}
+                  </span>
+                </h4>
+                <div className="sb-content-saves">
+                  {folder.saves.slice(0, limit(folder.saves)).map((b) => (
+                    <SavePill
+                      key={b.id}
+                      state={state}
+                      save={b}
+                      folder={folder.name}
+                      onOpenPassage={onOpenPassage}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
           </section>
         ) : null}
 
@@ -1277,7 +1309,7 @@ export function YourContentPane(props: YourContentScreenProps) {
                   playlist={p}
                   playlists={playlists}
                   modals={state.modals}
-                  toast={state.app.toast}
+                  app={state.app}
                   onPlay={props.onPlayPlaylist}
                   onEdit={props.onEditPlaylist}
                 />
